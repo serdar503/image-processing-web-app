@@ -1,5 +1,7 @@
 import os
+import secrets
 import uuid
+import warnings
 from datetime import datetime
 
 from flask import Flask, flash, redirect, render_template, request, send_from_directory, url_for
@@ -9,13 +11,34 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 OUTPUT_DIR = os.path.join(BASE_DIR, "outputs")
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "bmp", "gif"}
+MAX_IMAGE_PIXELS = 20_000_000
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
+# Reject decompression bombs before Pillow allocates huge pixel buffers.
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+warnings.filterwarnings("error", category=Image.DecompressionBombWarning)
+
 app = Flask(__name__)
-app.secret_key = "image-processing-demo"
+app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE") == "1"
+
+
+@app.after_request
+def set_security_headers(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'none'; style-src 'self'; "
+        "img-src 'self' data:; object-src 'none'; base-uri 'self'; "
+        "frame-ancestors 'none'; form-action 'self'"
+    )
+    return response
 
 
 OPERATIONS = [
@@ -93,6 +116,12 @@ def process_image(image: Image.Image, operation: str) -> Image.Image:
     raise ValueError("Unknown operation")
 
 
+@app.errorhandler(413)
+def file_too_large(_error):
+    flash("The file is too large. Maximum upload size is 10 MB.")
+    return redirect(url_for("index"))
+
+
 @app.route("/", methods=["GET"])
 def index():
     return render_template(
@@ -107,8 +136,7 @@ def index():
 @app.route("/process", methods=["POST"])
 def process():
     operation = request.form.get("operation", "")
-    valid_ops = {key for key, _ in OPERATIONS}
-    if operation not in valid_ops:
+    if operation not in {key for key, _ in OPERATIONS}:
         flash("Invalid operation selection.")
         return redirect(url_for("index"))
 
@@ -123,23 +151,35 @@ def process():
 
     original_name = unique_name(file.filename)
     original_path = os.path.join(UPLOAD_DIR, original_name)
-    file.save(original_path)
+    result_path = None
 
     try:
+        file.save(original_path)
+
+        # Verify integrity first, then reopen and fully decode in a second pass.
         with Image.open(original_path) as img:
-            # Normalize mode for consistent processing/output.
+            img.verify()
+
+        with Image.open(original_path) as img:
+            img.load()
             if img.mode not in ("RGB", "RGBA"):
-                img = img.convert("RGBA") if "A" in img.getbands() else img.convert("RGB")
-            else:
-                img = img.copy()
+                img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
 
             processed = process_image(img, operation)
 
-            result_name = f"result_{operation}_{original_name.rsplit('.', 1)[0]}.png"
-            result_path = os.path.join(OUTPUT_DIR, result_name)
-            processed.save(result_path, format="PNG")
-    except Exception as exc:
-        flash(f"An error occurred while processing the image: {exc}")
+        result_name = f"result_{operation}_{original_name.rsplit('.', 1)[0]}.png"
+        result_path = os.path.join(OUTPUT_DIR, result_name)
+        processed.save(result_path, format="PNG")
+
+    except Exception:
+        app.logger.exception("Image processing failed")
+        for path in (result_path, original_path):
+            if path and os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        flash("The image could not be processed. Please try another file.")
         return redirect(url_for("index"))
 
     return render_template(
@@ -162,4 +202,7 @@ def output_file(filename):
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "5000"))
+    debug = os.environ.get("FLASK_DEBUG") == "1"
+    app.run(host=host, port=port, debug=debug)

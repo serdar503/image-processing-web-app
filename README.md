@@ -68,13 +68,20 @@ Start the application with:
 python3 app.py
 ```
 
-By default, the server runs at:
+By default, the server binds to `127.0.0.1:5000`, so it is reachable only from this machine. Open:
 
 ```text
 http://127.0.0.1:5000
 ```
 
-Open this address in your browser.
+Optional environment variables:
+
+```bash
+HOST=0.0.0.0 PORT=5000 python3 app.py          # listen on all interfaces
+FLASK_DEBUG=1 python3 app.py                   # local development only
+SECRET_KEY="a-long-random-value" python3 app.py
+COOKIE_SECURE=1 python3 app.py                 # only when serving over HTTPS
+```
 
 ## Usage
 
@@ -111,8 +118,17 @@ These folders are created automatically when the app runs.
 ## Notes
 
 - Maximum upload size: **10 MB**
+- Maximum decoded image size: **20 million pixels** (decompression-bomb protection)
+- Uploaded files are validated with Pillow; malformed files are rejected.
 - Processed images are saved as `.png` files.
 - This project is intended as a simple educational/course project.
+
+## Security Notes
+
+- The Werkzeug debugger is disabled by default. Never enable `FLASK_DEBUG=1` on a public server.
+- The app binds to `127.0.0.1` by default. Use `HOST=0.0.0.0` only on a trusted network or behind a reverse proxy.
+- `SECRET_KEY` is generated randomly at startup if not provided; set a stable value in production so signed flash sessions remain valid across restarts/workers.
+- Security headers (`Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`) are added to every response.
 
 ## Troubleshooting
 
@@ -122,9 +138,9 @@ These folders are created automatically when the app runs.
     pip install -r requirements.txt
     ```
 - **Port `5000` is already in use**
-  - Change the port in `app.py`:
-    ```python
-    app.run(host="0.0.0.0", port=5001, debug=True)
+  - Run on another port:
+    ```bash
+    PORT=5001 python3 app.py
     ```
   - Then open `http://127.0.0.1:5001`.
 
